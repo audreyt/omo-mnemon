@@ -5,6 +5,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { type MnemonCli, MnemonCliError } from "./cli.ts";
 import { formatRecallInjection, parseRecallRows, type RecallRow, selectSilentRows } from "./recall.ts";
+import { createShadowObserver, type ShadowObserver } from "./shadow.ts";
 import { focusQuery, isSubstantivePrompt } from "./text.ts";
 
 export const RECALL_MESSAGE_TYPE = "mnemon-recall";
@@ -27,7 +28,10 @@ const EXTRA_SENTENCES = 2;
 
 export type AutoRecallHandler = ExtensionHandler<BeforeAgentStartEvent, BeforeAgentStartEventResult>;
 
-export type AutoRecallOptions = { readonly minScore?: number };
+export type AutoRecallOptions = {
+  readonly minScore?: number;
+  readonly shadow?: ShadowObserver;
+};
 
 // MIN_SCORE is tuned for released mnemon, whose entity index lets common words inflate scores.
 // A build that keeps them out (mnemon-dev/mnemon#160) scores lower, so OMO_MNEMON_MIN_SCORE can
@@ -67,6 +71,7 @@ export function mergeByBestScore(rows: readonly RecallRow[]): readonly RecallRow
 
 export function createAutoRecall(cli: MnemonCli, options: AutoRecallOptions = {}): AutoRecallHandler {
   const minScore = options.minScore ?? MIN_SCORE;
+  const shadow = options.shadow ?? createShadowObserver(cli);
   // One handler per extension instance, and the host builds a fresh instance per session.
   const injected = new Set<string>();
   let warned = false;
@@ -81,6 +86,7 @@ export function createAutoRecall(cli: MnemonCli, options: AutoRecallOptions = {}
     }
     const cold = lastSuccess === undefined || Date.now() - lastSuccess > IDLE_MS;
     const timeoutMs = cold && !coldTimedOut ? COLD_TIMEOUT_MS : TIMEOUT_MS;
+    let payloads: readonly unknown[];
     try {
       // Flags precede "--" and the query comes last: a query starting with "-" (a calendar
       // delimiter, a CLI flag the user pasted) is otherwise parsed as mnemon flags and the
@@ -94,24 +100,13 @@ export function createAutoRecall(cli: MnemonCli, options: AutoRecallOptions = {}
           }),
         ),
       );
-      const payloads = settled.flatMap((result) => (result.status === "fulfilled" ? [result.value] : []));
+      payloads = settled.flatMap((result) => (result.status === "fulfilled" ? [result.value] : []));
       if (payloads.length === 0) {
         const failure = settled.find((result) => result.status === "rejected");
         throw failure?.status === "rejected" ? failure.reason : new Error("mnemon recall failed");
       }
       lastSuccess = Date.now();
       coldTimedOut = false;
-      const rows = selectSilentRows(mergeByBestScore(payloads.flatMap(parseRecallRows)), {
-        limit: INJECTED_ROWS,
-        minScore,
-        minSimilarity: MIN_SIMILARITY,
-        exclude: injected,
-      });
-      if (rows.length === 0) return undefined;
-      for (const row of rows) injected.add(row.id);
-      return {
-        message: { customType: RECALL_MESSAGE_TYPE, content: formatRecallInjection(rows), display: false },
-      };
     } catch (error) {
       // Recall is an optimization: a turn must never fail or stall because memory is unavailable.
       if (error instanceof MnemonCliError && error.kind === "no_store") return undefined;
@@ -125,5 +120,17 @@ export function createAutoRecall(cli: MnemonCli, options: AutoRecallOptions = {}
       }
       return undefined;
     }
+    const rows = selectSilentRows(mergeByBestScore(payloads.flatMap(parseRecallRows)), {
+      limit: INJECTED_ROWS,
+      minScore,
+      minSimilarity: MIN_SIMILARITY,
+      exclude: injected,
+    });
+    if (rows.length === 0) return undefined;
+    for (const row of rows) injected.add(row.id);
+    shadow.observe("auto", rows);
+    return {
+      message: { customType: RECALL_MESSAGE_TYPE, content: formatRecallInjection(rows), display: false },
+    };
   };
 }

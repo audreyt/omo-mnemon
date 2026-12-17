@@ -36,6 +36,26 @@ const CLEARED = [
   "SENPI_TASK_RPC_CHILD",
   "SENPI_CLI_ISOLATED_CHILD",
 ];
+// Successful injection needs a real similarity signal. Never depend on a
+// developer's running Ollama instance or on which models happen to be loaded.
+function withEmbeddingFixture() {
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      switch (new URL(request.url).pathname) {
+        case "/api/tags":
+          return Response.json({ models: [{ name: "nomic-embed-text:latest" }] });
+        case "/api/embed":
+          return Response.json({ embeddings: [[1, 0]] });
+        default:
+          return new Response(null, { status: 404 });
+      }
+    },
+  });
+  process.env["MNEMON_EMBED_ENDPOINT"] = server.url.origin;
+  return server;
+}
 const MISSING = "/nonexistent/mnemon";
 const FALCON = "Project Falcon migrated order storage from PostgreSQL to SQLite in March";
 // Every tested mnemon build rates "Which database does Project Falcon use for order storage now?"
@@ -47,12 +67,13 @@ let savedEnv: Readonly<Record<string, string | undefined>>;
 
 beforeEach(() => {
   savedEnv = { ...process.env };
+  const binary = testBinary();
   // A developer's own MNEMON_* settings (embedding model, caps) change mnemon's dedup behavior.
   for (const name of Object.keys(process.env)) {
     if (name.startsWith("MNEMON_")) Reflect.deleteProperty(process.env, name);
   }
   store = tempStore();
-  process.env["MNEMON_CLI_PATH"] = testBinary();
+  process.env["MNEMON_CLI_PATH"] = binary;
   process.env["MNEMON_DATA_DIR"] = store.env["MNEMON_DATA_DIR"];
   process.env["HOME"] = store.env["HOME"];
   for (const name of CLEARED) Reflect.deleteProperty(process.env, name);
@@ -345,13 +366,23 @@ test("given a missing binary, when status is requested, then it rejects with not
 });
 
 test("given a relevant memory, when a prompt starts, then a hidden mnemon-recall message is injected", async () => {
-  expect(await recallFor(await seeded(FALCON, 4), FALCON_PROMPT)).toMatchObject(injection("SQLite"));
+  const server = withEmbeddingFixture();
+  try {
+    expect(await recallFor(await seeded(FALCON, 4), FALCON_PROMPT)).toMatchObject(injection("SQLite"));
+  } finally {
+    await server.stop(true);
+  }
 });
 
 test("given a memory already injected, when the same prompt repeats, then nothing is injected", async () => {
-  const loaded = await seeded(FALCON, 4);
-  await recallFor(loaded, FALCON_PROMPT);
-  expect(await recallFor(loaded, FALCON_PROMPT)).toBeUndefined();
+  const server = withEmbeddingFixture();
+  try {
+    const loaded = await seeded(FALCON, 4);
+    expect(await recallFor(loaded, FALCON_PROMPT)).toMatchObject(injection("SQLite"));
+    expect(await recallFor(loaded, FALCON_PROMPT)).toBeUndefined();
+  } finally {
+    await server.stop(true);
+  }
 });
 
 test("given a preview event, when handled, then mnemon is never invoked", async () => {
@@ -368,10 +399,15 @@ test("given a preview event, when handled, then mnemon is never invoked", async 
 });
 
 test("given a prompt with a formatting instruction, when handled, then the question sentence recalls the fact", async () => {
-  const loaded = await seeded("The Zephyr-7 widget calibration constant in PostgreSQL is 4471", 4);
-  const prompt =
-    "What is the calibration constant of the Zephyr-7 widget in PostgreSQL? Reply with only the number.";
-  expect(await recallFor(loaded, prompt)).toMatchObject(injection("4471"));
+  const server = withEmbeddingFixture();
+  try {
+    const loaded = await seeded("The Zephyr-7 widget calibration constant in PostgreSQL is 4471", 4);
+    const prompt =
+      "What is the calibration constant of the Zephyr-7 widget in PostgreSQL? Reply with only the number.";
+    expect(await recallFor(loaded, prompt)).toMatchObject(injection("4471"));
+  } finally {
+    await server.stop(true);
+  }
 });
 
 test("given an extension-triggered turn, when handled, then nothing is injected", async () => {

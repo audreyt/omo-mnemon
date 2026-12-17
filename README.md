@@ -77,6 +77,16 @@ Before the agent starts a turn, the extension may run a quick read-only recall a
 - It runs with `--readonly` and a 5 s timeout (6 s for the first recall of a session and after 30 minutes idle). A slow or broken store never blocks or fails a turn.
 - If no mnemon store exists yet, it's skipped silently. If mnemon is missing or fails, you see one warning for the session, and after that it stays quiet.
 
+### Shadow observation
+
+Shadow observation lets a mnemon build compare its shadow index against the exact final memories handed to the agent, without changing recall output. It is off by default:
+
+- It runs only when the enable marker file exists at `<MNEMON_DATA_DIR>/shadow/enabled` (or `$HOME/.mnemon/shadow/enabled` when `MNEMON_DATA_DIR` is unset) and `OMO_MNEMON_SHADOW=0` is not set. Without the marker, nothing extra is spawned.
+- After final selection in auto-recall (`auto`) and `mnemon_recall` (`manual`), it launches a non-blocking, best-effort background call: `mnemon --readonly shadow observe --source auto|manual -- <id>...`.
+- It sends only ordered, deduplicated, non-superseded memory IDs from the final selection, capped at 128 IDs. It never sends query text, memory content, session identifiers, paths or vectors.
+- It runs with `--readonly` (bypassing the serialized write queue), a 2 s timeout and a bounded concurrency cap (4 in-flight calls). Failures are ignored with no logging or user-facing output.
+- Every child process spawned through the extension receives `MNEMON_SHADOW_CLIENT=omo` in its environment (without mutating the host environment) so native mnemon can skip implicit recording on `mnemon_recall` and avoid double-recording while explicit `shadow observe` still records.
+
 ## Configuration
 
 | Variable | Effect |
@@ -84,7 +94,8 @@ Before the agent starts a turn, the extension may run a quick read-only recall a
 | `MNEMON_CLI_PATH` | Absolute path to the `mnemon` binary. Skips the search described above. |
 | `OMO_MNEMON_AUTO_RECALL=0` | Turns off auto-recall. The tools and the command still work. |
 | `OMO_MNEMON_MIN_SCORE` | Score floor for auto-recall, a number from 0 to 1 (default 0.65; other values are ignored). The default suits released mnemon, where common words can inflate scores through the entity index. With a mnemon build that includes the entity-index fix ([mnemon-dev/mnemon#160](https://github.com/mnemon-dev/mnemon/pull/160)), scores run lower and 0.55 keeps most useful recalls. |
-| `MNEMON_DATA_DIR`, `MNEMON_STORE` | mnemon's own settings. The extension passes its environment to mnemon unchanged, so these work as mnemon documents them. |
+| `OMO_MNEMON_SHADOW=0` | Turns off shadow observation even when `<MNEMON_DATA_DIR or $HOME/.mnemon>/shadow/enabled` exists. |
+| `MNEMON_DATA_DIR`, `MNEMON_STORE` | mnemon's own settings. The extension passes its environment to mnemon unchanged (aside from setting `MNEMON_SHADOW_CLIENT=omo` in child processes), so these work as mnemon documents them. |
 
 ## Compatibility
 
@@ -96,7 +107,7 @@ The `supersedes` edge type needs a mnemon build that supports it (0.2.9 or newer
 - The extension sends nothing over the network itself, has no telemetry and writes no files of its own. All storage belongs to mnemon.
 - `mnemon_remember` refuses content that looks like a secret: API keys in common formats (OpenAI-style `sk-`, GitHub, AWS, Slack, Google), private key blocks, JWTs, and `password=`/`token:`-style assignments.
 - Tool results never include the store path. Absolute paths in error messages are cut down to `…/<basename>` before they reach the model.
-- Auto-recall passes `--readonly`, so it can't modify the store.
+- Auto-recall passes `--readonly`, so it can't modify the store. When opted into shadow observation via the enable marker, `shadow observe` also runs with `--readonly` and sends only selected memory IDs locally to mnemon.
 
 Recalled memories do enter the model's context. That's the whole point, but it also means they end up in the session transcript and go to whatever model provider the session uses. Don't store anything in mnemon that you wouldn't put in a prompt.
 

@@ -3,9 +3,11 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { EDGE_TYPES, type MnemonCli, type MnemonRunOptions } from "./cli.ts";
 import { parseRecallRows, summarizeRemember, toToolRows } from "./recall.ts";
+import { createShadowObserver, type ShadowObserver } from "./shadow.ts";
 import { clip, focusQuery, looksLikeSecret } from "./text.ts";
 
 export type ToolHost = Pick<ExtensionAPI, "registerTool">;
+export type ToolOptions = { readonly shadow?: ShadowObserver };
 
 export class MnemonToolError extends Error {
   override readonly name = "MnemonToolError";
@@ -56,7 +58,8 @@ function relatedRows(payload: unknown) {
   });
 }
 
-export function registerMnemonTools(pi: ToolHost, cli: MnemonCli): void {
+export function registerMnemonTools(pi: ToolHost, cli: MnemonCli, options: ToolOptions = {}): void {
+  const shadow = options.shadow ?? createShadowObserver(cli);
   pi.registerTool({
     name: "mnemon_recall",
     label: "Mnemon Recall",
@@ -85,7 +88,9 @@ export function registerMnemonTools(pi: ToolHost, cli: MnemonCli): void {
         ["recall", "--limit", String(limit), "--", query],
         withSignal(signal),
       );
-      return jsonResult({ results: toToolRows(parseRecallRows(payload), limit) });
+      const results = toToolRows(parseRecallRows(payload), limit);
+      shadow.observe("manual", results);
+      return jsonResult({ results });
     },
   });
 

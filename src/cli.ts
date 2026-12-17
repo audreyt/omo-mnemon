@@ -46,6 +46,7 @@ const KILL_GRACE_MS = 1_000;
 const BUSY_RETRY_MS = 100;
 const EXECUTABLE = process.platform === "win32" ? "mnemon.exe" : "mnemon";
 const NOT_FOUND_MESSAGE = "mnemon not found; install it or set MNEMON_CLI_PATH";
+const SHADOW_CLIENT_ENV = { MNEMON_SHADOW_CLIENT: "omo" } as const;
 
 function isExecutableFile(path: string): boolean {
   try {
@@ -120,7 +121,7 @@ function execute(invocation: Invocation, timeoutMs: number): Promise<ProcessOutp
     const child = spawn(invocation.command, [...invocation.argv], {
       shell: false,
       stdio: ["ignore", "pipe", "pipe"],
-      env: { ...invocation.env },
+      env: { ...invocation.env, ...SHADOW_CLIENT_ENV },
       windowsHide: true,
     });
     const stdout: Buffer[] = [];

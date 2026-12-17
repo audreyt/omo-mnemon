@@ -2,6 +2,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { type AutoRecallHandler, createAutoRecall, minScoreFromEnv } from "./auto-recall.ts";
 import { createMnemonCli } from "./cli.ts";
 import { type CommandHost, registerMnemonCommand } from "./command.ts";
+import { createShadowObserver } from "./shadow.ts";
 import { registerMnemonTools, type ToolHost } from "./tools.ts";
 
 export type MnemonHost = ToolHost &
@@ -25,11 +26,12 @@ function autoRecallEnabled(pi: MnemonHost): boolean {
 
 export default function omoMnemon(pi: MnemonHost): void {
   const cli = createMnemonCli();
-  registerMnemonTools(pi, cli);
+  const shadow = createShadowObserver(cli);
+  registerMnemonTools(pi, cli, { shadow });
   registerMnemonCommand(pi, cli);
   if (autoRecallEnabled(pi)) {
     const minScore = minScoreFromEnv(process.env["OMO_MNEMON_MIN_SCORE"]);
-    pi.on("before_agent_start", createAutoRecall(cli, { minScore }), { previewSafe: true });
+    pi.on("before_agent_start", createAutoRecall(cli, { minScore, shadow }), { previewSafe: true });
   }
 }
 
